@@ -409,3 +409,56 @@ test('a restored package whose .nupkg is already gone is still recognised by nam
     const found = new Selection(store).filesOfTypes(['nuget:packages']);
     assert.deepEqual(found.ids.map((i) => store.name(i)).sort(), ['App.config.transform', 'init.ps1', 'jquery.js']);
 });
+
+test('a whole folder takes everything beneath it, ahead of every other entry', () => {
+    const store = buildStore({
+        'External-Bin': {
+            'Vendor.dll': 400,
+            'Thumbs.db': 1,
+            'notes.txt': 2,
+            x64: { 'native.dll': 300 },
+            packages: {
+                'Foo.1.0.0': { 'Foo.1.0.0.nupkg': 50, lib: { 'Foo.dll': 60 } },
+            },
+        },
+        src: {
+            'common-bin': { 'Shared.dll': 70 },
+            bin: { 'App.dll': 9 },
+            'Program.cs': 3,
+        },
+    });
+    const sel = new Selection(store);
+    const found = sel.filesOfTypes([
+        'folder:external-bin', 'folder:common-bin', '.dll', 'thumbs.db', 'nuget:packages', '.nupkg',
+    ]);
+    const byName = Object.fromEntries(found.ids.map((i, k) => [store.name(i), found.keys[k]]));
+    assert.deepEqual(byName, {
+        'Vendor.dll': 'folder:external-bin',
+        'Thumbs.db': 'folder:external-bin',
+        'notes.txt': 'folder:external-bin',
+        'native.dll': 'folder:external-bin',
+        'Foo.1.0.0.nupkg': 'folder:external-bin',
+        'Foo.dll': 'folder:external-bin',
+        'Shared.dll': 'folder:common-bin',
+        // Outside those folders the other entries still apply.
+        'App.dll': '.dll',
+    });
+
+    // Without the whole-folder entries, their .dll files fall back to the extension.
+    const plain = sel.filesOfTypes(['.dll']);
+    assert.equal(plain.files, 5);
+});
+
+test('the emptied folders of a whole-folder delete are listed deepest first, inside the scope only', () => {
+    const store = buildStore({
+        'External-Bin': { 'a.dll': 1, x64: { deep: { 'b.dll': 1 } } },
+        src: { 'Common-Bin': { 'c.dll': 1 }, lib: { 'd.cs': 1 } },
+    });
+    const sel = new Selection(store);
+    const dirs = sel.wholeFolderDirs(['external-bin', 'common-bin']).map((i) => store.segments(i).join('/'));
+    assert.deepEqual(dirs, ['src/Common-Bin', 'External-Bin/x64/deep', 'External-Bin/x64', 'External-Bin']);
+
+    // Started on the folder itself: its subfolders go, the folder stays.
+    const own = sel.wholeFolderDirs(['external-bin'], at(store, 'External-Bin')).map((i) => store.segments(i).join('/'));
+    assert.deepEqual(own, ['External-Bin/x64/deep', 'External-Bin/x64']);
+});

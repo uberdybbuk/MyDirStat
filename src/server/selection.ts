@@ -74,6 +74,8 @@ const WILDCARD = /[*?]/;
 const FOLDER_RULE = /^([^/*?]+)\/\*(\.[^/*?]+)$/;
 /** `nuget:packages`: everything in a restored NuGet package under `packages/`. */
 const PACKAGE_RULE = 'nuget:';
+/** `folder:external-bin`: every file beneath a folder of that name, whatever its type. */
+export const WHOLE_FOLDER_RULE = 'folder:';
 /** `Newtonsoft.Json.12.0.3`, `Foo.2.1.0-beta1`: how packages.config names a restored package. */
 const VERSIONED_FOLDER = /^[A-Za-z_][\w.-]*?\.\d+(?:\.\d+){1,3}(?:-[0-9A-Za-z.-]+)?$/;
 /** Folders only a NuGet package has at its top level. */
@@ -204,10 +206,14 @@ export class Selection {
      *     dist/*.js     an extension, only beneath a folder of that name
      *     nuget:packages  every file of a restored NuGet package: a folder that
      *                   holds a .nupkg directly and sits in a folder of that name
+     *     folder:common-bin  every file beneath a folder of that name, at any
+     *                   depth and of any type
      *
      * `keys` runs parallel to `ids` and says which entry took each file, so a
-     * caller can report per entry. Precedence: file name, package, extension,
-     * folder rule.
+     * caller can report per entry. Precedence: whole folder, file name,
+     * package, extension, folder rule. The whole folder comes first so a .dll
+     * in Common-Bin/ is reported, kept or removed with that folder only, never
+     * under the .dll entry as well.
      *
      * `under` limits it to one subtree. Since `parent[i] < i`, a single forward
      * pass decides membership: a node is inside when its parent is.
@@ -223,9 +229,12 @@ export class Selection {
         // folder name -> extension -> the entry that asked for it
         const folderRules = new Map<string, Map<string, string>>();
         let packageFolder: string | null = null;
+        const wholeFolders: string[] = [];
         for (const entry of wanted) {
             const rule = FOLDER_RULE.exec(entry);
-            if (entry.startsWith(PACKAGE_RULE)) {
+            if (entry.startsWith(WHOLE_FOLDER_RULE)) {
+                wholeFolders.push(entry.slice(WHOLE_FOLDER_RULE.length));
+            } else if (entry.startsWith(PACKAGE_RULE)) {
                 packageFolder = entry.slice(PACKAGE_RULE.length);
             } else if (rule) {
                 const exts = folderRules.get(rule[1]) ?? new Map<string, string>();
@@ -269,17 +278,19 @@ export class Selection {
         }
 
         const inPackage = packageFolder === null ? null : this.packageMembers(packageFolder);
+        const inWhole = wholeFolders.length === 0 ? null : this.wholeFolderOwners(wholeFolders);
 
         const ids: number[] = [];
         const keys: string[] = [];
         let bytes = 0;
-        if (ranks.size > 0 || fileNames.size > 0 || ruleFolder || inPackage) {
+        if (ranks.size > 0 || fileNames.size > 0 || ruleFolder || inPackage || inWhole) {
             for (let i = Math.max(1, under); i < store.count; i++) {
                 if (inside && inside[i] === 0) continue;
                 if (store.flags[i] & (F_DIR | F_ERROR | F_SKIPPED | F_GONE)) continue;
                 const ext = store.extNames[store.ext[i]] ?? '';
                 let key: string | undefined;
-                if (fileNames.size > 0) {
+                if (inWhole && inWhole[i] >= 0) key = WHOLE_FOLDER_RULE + wholeFolders[inWhole[i]];
+                if (key === undefined && fileNames.size > 0) {
                     const lower = store.name(i).toLowerCase();
                     if (fileNames.has(lower)) key = lower;
                 }
@@ -295,6 +306,50 @@ export class Selection {
             }
         }
         return { ids, keys, files: ids.length, bytes };
+    }
+
+    /**
+     * Directories a whole-folder delete leaves empty, deepest first, so each
+     * can be removed once its files are gone: every folder strictly inside
+     * `under` that has one of `names` (lower case) or sits beneath one. Only
+     * folders inside `under` are listed, so a Shrink started on Common-Bin/
+     * itself empties it but leaves the folder in place.
+     */
+    wholeFolderDirs(names: readonly string[], under = 0): number[] {
+        const store = this.store;
+        const owners = this.wholeFolderOwners(names);
+        const inside = new Uint8Array(store.count);
+        inside[under] = 1;
+        const dirs: number[] = [];
+        for (let i = under + 1; i < store.count; i++) {
+            const p = store.parent[i];
+            if (p < 0 || inside[p] === 0) continue;
+            inside[i] = 1;
+            if ((store.flags[i] & F_DIR) && !(store.flags[i] & F_GONE)) {
+                const named = names.includes(store.name(i).toLowerCase());
+                if (named || owners[i] >= 0) dirs.push(i);
+            }
+        }
+        return dirs.reverse();
+    }
+
+    /**
+     * Per node, which of `names` (lower case) names its nearest ancestor
+     * folder, or -1. Like folder rules, the root's own name never counts.
+     */
+    private wholeFolderOwners(names: readonly string[]): Int32Array {
+        const store = this.store;
+        const owner = new Int32Array(store.count).fill(-1);
+        for (let i = 1; i < store.count; i++) {
+            const p = store.parent[i];
+            if (p < 0) continue;
+            owner[i] = owner[p];
+            if (p > 0) {
+                const k = names.indexOf(store.name(p).toLowerCase());
+                if (k >= 0) owner[i] = k;
+            }
+        }
+        return owner;
     }
 
     /**

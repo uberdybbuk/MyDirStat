@@ -21,10 +21,10 @@ import { colorForRank, extensionLabel, SPECIAL_COLORS } from './palette.js';
 import { NodeStore, F_GONE } from './store.js';
 import { iconForExtension, iconForFile, iconForFolder, iconFilePath } from './icons.js';
 import { toDisplayPath, toNativePath } from './paths.js';
-import { Selection, isPrecompressed } from './selection.js';
+import { Selection, WHOLE_FOLDER_RULE, isPrecompressed } from './selection.js';
 import { ArchiveManager, type ArchiveEntry } from './archive.js';
 import { DeleteJob } from './delete-job.js';
-import { MINIMIZE_PROXIES, PROXY_GROUP, SHRINK_TYPES, shrinkGroupOf } from './shrink.js';
+import { MINIMIZE_PROXIES, PROXY_GROUP, SHRINK_TYPES, shrinkGroupOf, wholeFolderName } from './shrink.js';
 import { looksLikeProxy, minimizeReferenceFile, SNIFF_BYTES } from './web-reference.js';
 import { createReadStream } from 'node:fs';
 import { basename } from 'node:path';
@@ -590,12 +590,15 @@ export function createApp({ oneFileSystem = true }: AppOptions = {}): App {
                         const isExt = key === ext;
                         const isFolder = key.includes('/');
                         const isPackage = key.startsWith('nuget:');
+                        const whole = wholeFolderName(key);
                         row = {
                             ext: key,
-                            label: isPackage ? `${key.slice('nuget:'.length)}/ (restored packages)`
+                            label: whole ? `${whole}/ (whole folder)`
+                                : isPackage ? `${key.slice('nuget:'.length)}/ (restored packages)`
                                 : isExt ? extensionLabel(key) : isFolder ? key : name,
                             group: shrinkGroupOf(key),
-                            icon: isPackage ? iconForFolder('packages')
+                            icon: whole ? iconForFolder(whole)
+                                : isPackage ? iconForFolder('packages')
                                 : isExt || isFolder ? iconForExtension(ext) : iconForFile(name),
                             color: colorForRank(rank),
                             count: 0,
@@ -794,6 +797,14 @@ export function createApp({ oneFileSystem = true }: AppOptions = {}): App {
                     : null;
                 const rewrites = minimize ? cached ?? await findProxies(store, under, skip) : [];
                 if (minimize) shrinkCache = null;
+                // A ticked whole folder goes as a folder: once its files are
+                // gone, its emptied directories are removed as well.
+                const wholeFolders = shrinking
+                    ? plainTypes!.filter((t) => wholeFolderName(t) !== null).map((t) => t.slice(WHOLE_FOLDER_RULE.length).toLowerCase())
+                    : [];
+                const folders: DeleteTarget[] = wholeFolders.length === 0 ? [] : selection
+                    .wholeFolderDirs(wholeFolders, under)
+                    .map((id) => ({ id, path: pathOf(store, id), label: store.segments(id).join('/'), size: 0 }));
                 const scope = { ids: removed.ids, files: removed.files + rewrites.length };
                 if (scope.files === 0) {
                     return send(res, 400, { error: types ? 'No files of those types' : 'Nothing selected' });
@@ -816,7 +827,7 @@ export function createApp({ oneFileSystem = true }: AppOptions = {}): App {
                 }));
                 targets.push(...rewrites);
                 // Never act outside the tree that was actually scanned.
-                for (const target of targets) {
+                for (const target of [...targets, ...folders]) {
                     if (!actions.isInside(store.root, target.path)) {
                         return send(res, 403, { error: 'Target is outside the scan root' });
                     }
@@ -829,7 +840,8 @@ export function createApp({ oneFileSystem = true }: AppOptions = {}): App {
                     mode,
                     (id, newSize) => (newSize === undefined ? unlink(store, id) : store.resize(id, newSize)),
                     (job) => broadcast('delete', job.status()),
-                    types && body.under !== undefined ? 'shrink' : 'delete'
+                    types && body.under !== undefined ? 'shrink' : 'delete',
+                    folders
                 );
                 void deletion.done.then(() => {
                     settle(store);

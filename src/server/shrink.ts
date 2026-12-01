@@ -14,7 +14,15 @@
  * always Windows' thumbnail cache, a `.db` file may be a real database. Folder
  * rules are the same idea for scripts: a `.js` in `dist/` is a bundled library
  * like jQuery or a build product, a `.js` elsewhere is source.
+ *
+ * Whole folders (`wholeFolders`) go with everything in them, whatever the
+ * type. They take precedence over every other entry, so a .dll in
+ * External-Bin/ is listed, kept or removed with that folder alone and never
+ * also counts as build output. The folders themselves are removed too once
+ * they are empty.
  */
+
+import { WHOLE_FOLDER_RULE } from './selection.js';
 
 interface ShrinkGroup {
     label: string;
@@ -26,9 +34,16 @@ interface ShrinkGroup {
     /** Lower-case folder name whose `folderExts` files are taken, at any depth. */
     folder?: string;
     folderExts?: readonly string[];
+    /** Folder names, as they are usually spelled, taken whole at any depth. */
+    wholeFolders?: readonly string[];
 }
 
 export const SHRINK_GROUPS: readonly ShrinkGroup[] = [
+    {
+        // Third-party and shared assemblies checked in next to the solution.
+        label: 'Shared binary folders',
+        wholeFolders: ['External-Bin', 'Common-Bin'],
+    },
     {
         label: 'Build output',
         exts: [
@@ -73,6 +88,22 @@ export const SHRINK_GROUPS: readonly ShrinkGroup[] = [
         exts: ['.ico', '.cur', '.png', '.jpg', '.jpeg', '.gif', '.bmp', '.tif', '.tiff', '.webp'],
     },
     {
+        // Specs, reports and exports that travel with a project but are not part of it.
+        label: 'Office documents',
+        exts: [
+            '.pdf', '.doc', '.docx', '.docm', '.rtf', '.xls', '.xlsx', '.xlsm', '.xlsb',
+            '.ppt', '.pptx', '.odt', '.ods', '.odp',
+        ],
+    },
+    {
+        // Demos and screen recordings; .swf/.flv/.f4v stay under Flash.
+        label: 'Videos',
+        exts: [
+            '.mp4', '.m4v', '.mov', '.avi', '.wmv', '.mkv', '.webm', '.mpg', '.mpeg', '.m2v',
+            '.3gp', '.ogv',
+        ],
+    },
+    {
         label: 'Flash',
         exts: ['.swf', '.flv', '.fla', '.f4v', '.swc'],
     },
@@ -85,14 +116,26 @@ function entriesOf(g: ShrinkGroup): string[] {
         ...(g.names ?? []),
         ...(g.packages ? [`nuget:${g.packages}`] : []),
         ...(g.folder ? (g.folderExts ?? []).map((ext) => `${g.folder}/*${ext}`) : []),
+        ...(g.wholeFolders ?? []).map((name) => WHOLE_FOLDER_RULE + name.toLowerCase()),
     ];
 }
 
 /**
  * Everything Shrink offers, in the form the delete request carries types:
- * `.ext`, `file.name`, `folder/*.ext` or `nuget:folder`.
+ * `.ext`, `file.name`, `folder/*.ext`, `nuget:folder` or `folder:name`.
  */
 export const SHRINK_TYPES: readonly string[] = SHRINK_GROUPS.flatMap(entriesOf);
+
+/** The folder a `folder:name` entry takes, spelled as the group spells it. */
+export function wholeFolderName(type: string): string | null {
+    if (!type.startsWith(WHOLE_FOLDER_RULE)) return null;
+    const lower = type.slice(WHOLE_FOLDER_RULE.length);
+    for (const g of SHRINK_GROUPS) {
+        const name = g.wholeFolders?.find((n) => n.toLowerCase() === lower);
+        if (name) return name;
+    }
+    return lower;
+}
 
 /** Which group a type entry belongs to, for the dialog's grouping. */
 export function shrinkGroupOf(type: string): string {

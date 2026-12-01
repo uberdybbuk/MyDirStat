@@ -51,7 +51,13 @@ export class DeleteJob {
         /** `newSize` is set when the file was rewritten smaller rather than removed. */
         private readonly onDeleted: (id: number, newSize?: number) => void,
         private readonly onProgress: (job: DeleteJob) => void,
-        readonly purpose: 'delete' | 'shrink' = 'delete'
+        readonly purpose: 'delete' | 'shrink' = 'delete',
+        /**
+         * Directories to remove once the files are gone, deepest first. Only
+         * empty ones go: one still holding a file that failed, or one the scan
+         * never saw, stays where it is.
+         */
+        private readonly folders: readonly DeleteTarget[] = []
     ) {
         this.bytesTotal = targets.reduce((a, t) => a + t.size, 0);
         this.done = this.run();
@@ -95,6 +101,7 @@ export class DeleteJob {
                 await this.removeChunk(chunk);
                 this.onProgress(this);
             }
+            if (!this.cancelled) await this.pruneFolders();
             this.finish(this.cancelled ? 'cancelled' : 'done');
         } catch (err) {
             this.finish('failed', (err as Error).message);
@@ -235,6 +242,24 @@ export class DeleteJob {
             } catch (err) {
                 this.fail(target, (err as Error).message.split('\n')[0]);
             }
+        }
+    }
+
+    /**
+     * Remove the emptied directories. `rmdir` refuses a folder that is not
+     * empty, which is exactly the guard wanted here, so a refusal is not a
+     * failure. The folders hold nothing by now, so there is nothing for the
+     * Trash to keep either.
+     */
+    private async pruneFolders(): Promise<void> {
+        for (const folder of this.folders) {
+            this.currentPath = folder.label;
+            try {
+                await fs.rmdir(folder.path);
+            } catch {
+                continue;
+            }
+            this.onDeleted(folder.id);
         }
     }
 

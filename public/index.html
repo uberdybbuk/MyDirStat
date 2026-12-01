@@ -186,9 +186,10 @@
         </header>
 
         <p class="shrink-intro dim">
-            Build output, packages, archives, images, fonts, Flash, web service references and bundled libraries in <code>dist/</code> folders under
+            Build output, packages, archives, images, fonts, Office documents, videos, Flash, web service references and bundled libraries in <code>dist/</code> folders under
             <code id="shrinkPath"></code>
-            will be removed. Generated web service proxies (<code>Reference.cs</code> and <code>wsdl.exe</code> output) are not removed but
+            will be removed. <code>External-Bin/</code> and <code>Common-Bin/</code> folders go whole, with every file in them.
+            Generated web service proxies (<code>Reference.cs</code> and <code>wsdl.exe</code> output) are not removed but
             rewritten to an interface of their operations and data types. Untick any type you want to keep.
         </p>
 
